@@ -61,7 +61,13 @@ function init(
         MixedADLogDensityProblem(prob)
     end
     aux = (
-        rng=rng, adtype=adtype, obj=obj, problem=ad_prob, restructure=restructure, q_stop=q
+        rng=rng,
+        adtype=adtype,
+        obj=obj,
+        problem=ad_prob,
+        restructure=restructure,
+        q_stop=q,
+        base_noise=repgrad_base_noise(nothing, adtype, q, obj.n_samples),
     )
     obj_ad_prep = AdvancedVI._prepare_gradient(
         estimate_repgradelbo_ad_forward, adtype, params, aux
@@ -121,6 +127,28 @@ function estimate_objective(obj::RepGradELBO, q, prob; n_samples::Int=obj.n_samp
     return estimate_objective(Random.default_rng(), obj, q, prob; n_samples)
 end
 
+repgrad_base_noise(rng, adtype, q, n_samples) = nothing
+
+function repgrad_base_noise(rng, adtype, q::MvLocationScale{<:Any,<:Normal}, n_samples)
+    ADTypes.mode(adtype) isa ADTypes.ForwardMode || return nothing
+    if isnothing(rng)
+        # Use representative draws for the prep probe without advancing the caller's RNG.
+        return rand(Random.Xoshiro(0), q.dist, length(q), n_samples)
+    end
+    return rand(rng, q.dist, length(q), n_samples)
+end
+
+function reparam_with_entropy(
+    noise::AbstractMatrix,
+    q::MvLocationScale{<:Any,<:Normal},
+    q_stop,
+    ::Int,
+    ent_est::AbstractEntropyEstimator,
+)
+    samples = location_scale_samples(q, noise)
+    return samples, estimate_entropy(ent_est, samples, q, q_stop)
+end
+
 """
     estimate_repgradelbo_ad_forward(params, aux)
 
@@ -133,6 +161,7 @@ AD-guaranteed forward path of the reparameterization gradient objective.
 # Auxiliary Information 
 `aux` should contain the following entries:
 - `rng`: Random number generator.
+- `base_noise`: Optional base draws held constant across forward passes.
 - `obj`: The `RepGradELBO` objective.
 - `problem`: The target `LogDensityProblem`.
 - `adtype`: The `ADType` used for differentiating the forward path.
@@ -142,7 +171,10 @@ AD-guaranteed forward path of the reparameterization gradient objective.
 function estimate_repgradelbo_ad_forward(params, aux)
     (; rng, obj, problem, adtype, restructure, q_stop) = aux
     q = restructure_ad_forward(adtype, restructure, params)
-    samples, entropy = reparam_with_entropy(rng, q, q_stop, obj.n_samples, obj.entropy)
+    sampling_input = something(get(aux, :base_noise, nothing), rng)
+    samples, entropy = reparam_with_entropy(
+        sampling_input, q, q_stop, obj.n_samples, obj.entropy
+    )
     energy = estimate_energy_with_samples(problem, samples)
     elbo = energy + entropy
     return -elbo
@@ -167,6 +199,7 @@ function estimate_gradient!(
         problem=problem,
         restructure=restructure,
         q_stop=q_stop,
+        base_noise=repgrad_base_noise(rng, adtype, q_stop, obj.n_samples),
     )
     AdvancedVI._value_and_gradient!(
         estimate_repgradelbo_ad_forward, out, obj_ad_prep, adtype, params, aux

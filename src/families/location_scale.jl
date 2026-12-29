@@ -68,22 +68,15 @@ function Distributions.rand(q::MvLocationScale)
     return scale * rand(dist, n_dims) + location
 end
 
-function Distributions.rand(
-    rng::AbstractRNG, q::MvLocationScale{S,D,L}, num_samples::Int
-) where {S,D,L}
-    (; location, scale, dist) = q
-    n_dims = length(location)
-    return scale * rand(rng, dist, n_dims, num_samples) .+ location
+function Distributions.rand(rng::AbstractRNG, q::MvLocationScale, num_samples::Int)
+    return location_scale_samples(q, rand(rng, q.dist, length(q), num_samples))
 end
 
-# This specialization improves AD performance of the sampling path
-function Distributions.rand(
-    rng::AbstractRNG, q::MvLocationScale{<:Diagonal,D,L}, num_samples::Int
-) where {L,D}
-    (; location, scale, dist) = q
-    n_dims = length(location)
-    scale_diag = diag(scale)
-    return scale_diag .* rand(rng, dist, n_dims, num_samples) .+ location
+location_scale_samples(q::MvLocationScale, noise) = q.scale * noise .+ q.location
+
+# Preserve the AD-friendly diagonal sampling path.
+function location_scale_samples(q::MvLocationScale{<:Diagonal}, noise)
+    return diag(q.scale) .* noise .+ q.location
 end
 
 function Distributions._rand!(
